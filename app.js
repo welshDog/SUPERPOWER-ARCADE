@@ -11,13 +11,15 @@
   // HYPERFOCUS ARCADE just-play mode: chambers only. No profile, forks, Lost Score,
   // sharing or quest codes; run state lives in memory and nothing is sent.
   const JUST_PLAY = !!(window.ArcadeMode && window.ArcadeMode.isJustPlay(window));
-  const runStorage = () => (JUST_PLAY ? ArcadeMode.memoryStorage() : window.localStorage);
+  const SAFE_LS = ArcadeMode.safeStorage(window);
+  const runStorage = () => (JUST_PLAY ? ArcadeMode.memoryStorage() : SAFE_LS);
+  const reducedMotion = () => ArcadeMode.prefersReducedMotion(window);
 
   let heroField = null;
 
   function enterLandingWithBoot() {
     SPA.showScreen('screen-landing');
-    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reduced = reducedMotion();
     const T = window.HeroBootTimeline;
     const stages = T.applyReducedMotion(T.HERO_BOOT_STAGES, reduced);
     const targets = [
@@ -41,7 +43,7 @@
     // Deliberate deviation from spec wording "mounts behind the card": chambers
     // start per-round timers on mount, so mounting behind would eat play time.
     // Mounting is synchronous, so dismiss -> playable is still instant.
-    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return onDone();
+    if (reducedMotion()) return onDone();
     const meta = window.InterstitialCard.cardFor(gameId);
     SPA.showScreen('screen-interstitial');
     $('interstitial-icon').textContent = meta.icon;
@@ -78,7 +80,7 @@
       resumed: false,
       wallet: new Wallet(),
       chamberIndex: 0,
-      quest: JUST_PLAY ? null : JSON.parse(localStorage.getItem('spa_quest') || 'null'),
+      quest: JUST_PLAY ? null : JSON.parse(SAFE_LS.getItem('spa_quest') || 'null'),
       profile: null
     };
     SPA.state.dj.initializeSession(0);
@@ -333,8 +335,8 @@
     $('thanks-body').textContent = sent
       ? "If your run lights up the board, you'll hear from a real human. Watch your inbox."
       : 'Your run stayed on this device, as promised. Come back any time.';
-    localStorage.removeItem('spa_run');
-    localStorage.removeItem('spa_saved_run');
+    SAFE_LS.removeItem('spa_run');
+    SAFE_LS.removeItem('spa_saved_run');
   }
 
   // ---- quest codes ----
@@ -345,7 +347,7 @@
     $('quest-feedback').textContent = 'Checking the vault\u2026';
     const row = await window.SPA_API.redeemQuestCode(code, window.SPA_CONFIG);
     if (row) {
-      localStorage.setItem('spa_quest', JSON.stringify({ code, ...row }));
+      SAFE_LS.setItem('spa_quest', JSON.stringify({ code, ...row }));
       $('quest-feedback').textContent = `\uD83D\uDD13 Welcome, ${row.invitee_name}. The Keeper is expecting you.`;
     } else {
       $('quest-feedback').textContent = "That key doesn't fit any lock here.";
@@ -355,11 +357,13 @@
   // ---- wiring ----
   document.addEventListener('DOMContentLoaded', () => {
     SPA.sound = new SoundEngine({
-      storage: window.localStorage,
-      prefersReduced: window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      storage: SAFE_LS,
+      prefersReduced: reducedMotion()
     });
     const muteBtn = $('btn-mute');
     const renderMute = () => { muteBtn.textContent = SPA.sound.muted ? '🔇' : '🔊'; };
+    // Lobby sound off → quiet for this visit (not saved, so turning it back on in the lobby works).
+    if (ArcadeMode.arcadeSoundOff(window)) SPA.sound._muted = true; // getter-only `muted`; setMuted() would persist
     renderMute();
     muteBtn.addEventListener('click', () => { SPA.sound.setMuted(!SPA.sound.muted); renderMute(); });
 
@@ -387,7 +391,7 @@
     if (JUST_PLAY) $('btn-quest-code').classList.add('hidden');
 
     // Just-play never resumes an old (full-mode) run: that would replay forks / Lost Score.
-    const savedRun = JUST_PLAY ? null : new RunStateStore({ storage: window.localStorage }).load();
+    const savedRun = JUST_PLAY ? null : new RunStateStore({ storage: SAFE_LS }).load();
     if (savedRun) {
       SPA.showScreen('screen-resume');
       $('btn-resume').addEventListener('click', () => {
@@ -418,7 +422,7 @@
         nextForkOrChamber(savedRun.chamberIndex);
       });
       $('btn-start-fresh').addEventListener('click', () => {
-        new RunStateStore({ storage: window.localStorage }).clear();
+        new RunStateStore({ storage: SAFE_LS }).clear();
         enterLandingWithBoot();
       });
     } else {

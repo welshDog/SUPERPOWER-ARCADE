@@ -46,7 +46,7 @@ test('just-play tracker and run store use memory storage, not localStorage', () 
   const nrs = body('newRunState');
   assert.match(nrs, /new SignalTracker\(\{ storage: runStorage\(\) \}\)/);
   assert.match(nrs, /new RunStateStore\(\{ storage: runStorage\(\) \}\)/);
-  assert.match(app, /const runStorage = \(\) => \(JUST_PLAY \? ArcadeMode\.memoryStorage\(\) : window\.localStorage\)/);
+  assert.match(app, /const runStorage = \(\) => \(JUST_PLAY \? ArcadeMode\.memoryStorage\(\) : SAFE_LS\)/);
 });
 
 test('arcade-done screen exists and arcadeMode loads before app.js', () => {
@@ -54,4 +54,41 @@ test('arcade-done screen exists and arcadeMode loads before app.js', () => {
   assert.match(html, /id="screen-arcade-done"/);
   assert.match(html, /id="arcade-done-coins"/);
   assert.ok(html.indexOf('js/core/arcadeMode.js') > 0 && html.indexOf('js/core/arcadeMode.js') < html.indexOf('src="app.js"'));
+});
+
+test('safeStorage falls back to memory when localStorage throws or is missing', () => {
+  const throwing = {};
+  Object.defineProperty(throwing, 'localStorage', { get() { throw new Error('SecurityError'); } });
+  for (const win of [throwing, { localStorage: null }, {}]) {
+    const s = ArcadeMode.safeStorage(win);
+    s.setItem('k', 'v');
+    assert.equal(s.getItem('k'), 'v');
+  }
+  const real = { localStorage: { getItem: () => 'real', setItem() {}, removeItem() {} } };
+  assert.equal(ArcadeMode.safeStorage(real).getItem('x'), 'real');
+});
+
+test('the arcade build flag forces just-play even if the bridge failed to load', () => {
+  assert.equal(ArcadeMode.isJustPlay({ SPA_ARCADE_BUILD: true }), true);
+  assert.equal(ArcadeMode.isJustPlay({ SPA_ARCADE_BUILD: 'yes' }), false);
+});
+
+test('reduced motion follows the arcade setting, else the OS', () => {
+  const os = (reduce) => () => ({ matches: reduce });
+  assert.equal(ArcadeMode.prefersReducedMotion({ HFZArcade: { prefersReducedMotion: () => true }, matchMedia: os(false) }), true);
+  assert.equal(ArcadeMode.prefersReducedMotion({ HFZArcade: { prefersReducedMotion: () => false }, matchMedia: os(true) }), false);
+  assert.equal(ArcadeMode.prefersReducedMotion({ matchMedia: os(true) }), true);
+  assert.equal(ArcadeMode.prefersReducedMotion({}), false);
+});
+
+test('arcadeSoundOff is true only when the arcade says sound is off', () => {
+  assert.equal(ArcadeMode.arcadeSoundOff({ HFZArcade: { getSettings: () => ({ sound: false }) } }), true);
+  assert.equal(ArcadeMode.arcadeSoundOff({ HFZArcade: { getSettings: () => ({ sound: true }) } }), false);
+  assert.equal(ArcadeMode.arcadeSoundOff({}), false);
+});
+
+test('app.js boots on safe storage and arcade-aware motion', () => {
+  assert.match(app, /const SAFE_LS = ArcadeMode\.safeStorage\(window\)/);
+  assert.doesNotMatch(app, /storage: window\.localStorage/, 'no direct localStorage handed to constructors');
+  assert.doesNotMatch(app, /matchMedia\('\(prefers-reduced-motion/, 'motion goes through ArcadeMode.prefersReducedMotion');
 });
