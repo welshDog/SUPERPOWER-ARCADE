@@ -8,11 +8,18 @@
 
   const $ = (id) => document.getElementById(id);
 
+  // HYPERFOCUS ARCADE just-play mode: chambers only. No profile, forks, Lost Score,
+  // sharing or quest codes; run state lives in memory and nothing is sent.
+  const JUST_PLAY = !!(window.ArcadeMode && window.ArcadeMode.isJustPlay(window));
+  const SAFE_LS = ArcadeMode.safeStorage(window);
+  const runStorage = () => (JUST_PLAY ? ArcadeMode.memoryStorage() : SAFE_LS);
+  const reducedMotion = () => ArcadeMode.prefersReducedMotion(window);
+
   let heroField = null;
 
   function enterLandingWithBoot() {
     SPA.showScreen('screen-landing');
-    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reduced = reducedMotion();
     const T = window.HeroBootTimeline;
     const stages = T.applyReducedMotion(T.HERO_BOOT_STAGES, reduced);
     const targets = [
@@ -36,7 +43,7 @@
     // Deliberate deviation from spec wording "mounts behind the card": chambers
     // start per-round timers on mount, so mounting behind would eat play time.
     // Mounting is synchronous, so dismiss -> playable is still instant.
-    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return onDone();
+    if (reducedMotion()) return onDone();
     const meta = window.InterstitialCard.cardFor(gameId);
     SPA.showScreen('screen-interstitial');
     $('interstitial-icon').textContent = meta.icon;
@@ -63,17 +70,17 @@
 
   function newRunState() {
     SPA.state = {
-      tracker: new SignalTracker({ storage: window.localStorage }),
+      tracker: new SignalTracker({ storage: runStorage() }),
       forkFlow: new ForkFlow(window.SPA_FORKS),
       dial: new DifficultyDial({ windowSize: 5, boredomThresholdMs: 600, frustrationThreshold: 3 }),
       dj: new DopamineDJ({ baseDropChance: 0.15, streakMultiplier: 0.05 }),
       particles: typeof ParticleSystem !== 'undefined' ? new ParticleSystem() : null,
-      store: new RunStateStore({ storage: window.localStorage }),
+      store: new RunStateStore({ storage: runStorage() }),
       lostScore: null,
       resumed: false,
       wallet: new Wallet(),
       chamberIndex: 0,
-      quest: JSON.parse(localStorage.getItem('spa_quest') || 'null'),
+      quest: JUST_PLAY ? null : JSON.parse(SAFE_LS.getItem('spa_quest') || 'null'),
       profile: null
     };
     SPA.state.dj.initializeSession(0);
@@ -176,6 +183,7 @@
   }
 
   function afterChamber(index) {
+    if (JUST_PLAY) return nextForkOrChamber(index);
     SPA.state.forkFlow.queueForChamber(index + 1);
     persistRun(index);
     if (SPA.CHAMBERS[index] === 'word-vault') return showLostScore(index);
@@ -183,6 +191,7 @@
   }
 
   function showLostScore(index) {
+    if (JUST_PLAY) return nextForkOrChamber(index);
     SPA.state.lostScore = new LostScore({ tracker: SPA.state.tracker });
     const best = SPA.state.lostScore.best;
     SPA.showScreen('screen-lost-score');
@@ -213,6 +222,7 @@
   }
 
   function persistRun(index) {
+    if (JUST_PLAY) return;
     SPA.state.store.save({
       chamberIndex: index,
       wallet: SPA.state.wallet.toJSON(),
@@ -232,11 +242,20 @@
     if (fork) return showFork(fork, index);
     const nextIndex = index + 1;
     if (nextIndex < SPA.CHAMBERS.length) return showInterstitial(SPA.CHAMBERS[nextIndex], () => runChamber(nextIndex));
-    return reveal();
+    return JUST_PLAY ? arcadeDone() : reveal();
+  }
+
+  function arcadeDone() {
+    const coins = SPA.state.wallet.coins;
+    try { window.HFZArcade?.earn('superpower', coins, 'run'); } catch (e) { /* never break the game */ }
+    SPA.showScreen('screen-arcade-done');
+    $('arcade-done-coins').textContent = `⚡ +${coins} Arcade Coins`;
+    SPA.state.particles?.celebrate?.();
   }
 
   // ---- forks ----
   function showFork(fork, chamberIndex) {
+    if (JUST_PLAY) return nextForkOrChamber(chamberIndex);
     SPA.showScreen('screen-fork');
     SPA.sound.play('fork');
     $('fork-prompt').textContent = fork.prompt;
@@ -265,6 +284,7 @@
 
   // ---- reveal + share ----
   function reveal() {
+    if (JUST_PLAY) return arcadeDone();
     if (SPA.state.resumed) SPA.state.tracker.record('finished_after_resume', {});
     SPA.state.store.clear();
     const profile = window.mapProfile(SPA.state.tracker.toJSON());
@@ -277,6 +297,7 @@
   }
 
   function showShare() {
+    if (JUST_PLAY) return;
     SPA.showScreen('screen-share');
     const q = SPA.state.quest;
     if (q) {
@@ -286,6 +307,7 @@
   }
 
   async function sendRun() {
+    if (JUST_PLAY) return;
     const btn = $('btn-share-send');
     try {
       const payload = window.buildRunPayload({
@@ -313,18 +335,19 @@
     $('thanks-body').textContent = sent
       ? "If your run lights up the board, you'll hear from a real human. Watch your inbox."
       : 'Your run stayed on this device, as promised. Come back any time.';
-    localStorage.removeItem('spa_run');
-    localStorage.removeItem('spa_saved_run');
+    SAFE_LS.removeItem('spa_run');
+    SAFE_LS.removeItem('spa_saved_run');
   }
 
   // ---- quest codes ----
   async function tryQuestCode() {
+    if (JUST_PLAY) return;
     const code = $('quest-input').value.trim().toUpperCase();
     if (!code) return;
     $('quest-feedback').textContent = 'Checking the vault\u2026';
     const row = await window.SPA_API.redeemQuestCode(code, window.SPA_CONFIG);
     if (row) {
-      localStorage.setItem('spa_quest', JSON.stringify({ code, ...row }));
+      SAFE_LS.setItem('spa_quest', JSON.stringify({ code, ...row }));
       $('quest-feedback').textContent = `\uD83D\uDD13 Welcome, ${row.invitee_name}. The Keeper is expecting you.`;
     } else {
       $('quest-feedback').textContent = "That key doesn't fit any lock here.";
@@ -334,11 +357,13 @@
   // ---- wiring ----
   document.addEventListener('DOMContentLoaded', () => {
     SPA.sound = new SoundEngine({
-      storage: window.localStorage,
-      prefersReduced: window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      storage: SAFE_LS,
+      prefersReduced: reducedMotion()
     });
     const muteBtn = $('btn-mute');
     const renderMute = () => { muteBtn.textContent = SPA.sound.muted ? '🔇' : '🔊'; };
+    // Lobby sound off → quiet for this visit (not saved, so turning it back on in the lobby works).
+    if (ArcadeMode.arcadeSoundOff(window)) SPA.sound._muted = true; // getter-only `muted`; setMuted() would persist
     renderMute();
     muteBtn.addEventListener('click', () => { SPA.sound.setMuted(!SPA.sound.muted); renderMute(); });
 
@@ -362,8 +387,11 @@
     $('btn-share-send').addEventListener('click', sendRun);
     $('btn-share-skip').addEventListener('click', () => thanks(false));
     $('btn-again').addEventListener('click', () => location.reload());
+    $('btn-arcade-again').addEventListener('click', () => location.reload());
+    if (JUST_PLAY) $('btn-quest-code').classList.add('hidden');
 
-    const savedRun = new RunStateStore({ storage: window.localStorage }).load();
+    // Just-play never resumes an old (full-mode) run: that would replay forks / Lost Score.
+    const savedRun = JUST_PLAY ? null : new RunStateStore({ storage: SAFE_LS }).load();
     if (savedRun) {
       SPA.showScreen('screen-resume');
       $('btn-resume').addEventListener('click', () => {
@@ -394,7 +422,7 @@
         nextForkOrChamber(savedRun.chamberIndex);
       });
       $('btn-start-fresh').addEventListener('click', () => {
-        new RunStateStore({ storage: window.localStorage }).clear();
+        new RunStateStore({ storage: SAFE_LS }).clear();
         enterLandingWithBoot();
       });
     } else {
